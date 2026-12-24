@@ -97,7 +97,17 @@ untouched)
   matmul at 400-480 GB/s effective; we read 7.89 GB x 58.8 = **464 GB/s** on the MI50-16 side —
   at the ceiling of that band. Corroborates the MI50-16-bound diagnosis.
 
-## 5. Drafter status (for the 85-94 tok/s P100 headline)
+## 5. Drafter status — RESOLVED same day (converter recipe in BENCHMARKS.md)
+
+`mg_draft.cuh` wants: layer matrices **Q4_K**, conv-proj/selector tensors **BF16**, norms F32.
+The Meta `dflash-...-INT4-Q4_K.gguf` file is off HF (ggml-org repo has BF16/Q4_0/Q8_0; unsloth
+has Q4_K_M 1.88 GB — mixed Q6_K, rejected). Resolution: llama-quantize with a per-tensor type
+file converts the 5.6 GB BF16 original to the exact contract in ~25 s (1.74 GB, loads at
+1.00 GiB a card). With it: 118 tok/s (short prompt) / **135 tok/s** (1.9k prompt, 100 % draft
+acceptance), engine-asserted output identity (`SAME`). Engine numbers above therefore improve
+to the drafter figures.
+
+## 5b. Original drafter-gap note (kept for the record)
 
 `mg_draft.cuh` wants: layer matrices **Q4_K**, conv-proj/selector tensors **BF16**, norms F32.
 The Meta `dflash-...-INT4-Q4_K.gguf` file is off HF (ggml-org repo has BF16/Q4_0/Q8_0; unsloth
@@ -113,8 +123,9 @@ engine Q4_K-loads. Engine runs fine without the drafter (verified).
 2. Prefill knobs: `--chunk`, `MG_PF3`/`MG_FA` variants (`--modes` matrix), GPU_MAX_HW_QUEUES,
    host `iommu=pt` already set (no `pcie_aspm=off`/`intel_iommu=on` — mi-scream saw RAM<->card
    copy 1.25->3.4 GB/s from that, candidate for the pinned-ring exchange).
-3. DFlash-2 drafter converter (above) -> the drafter decode number + reply-identity check.
-4. Bandwidth-balanced split (geometry switch, byte-diff vs even split, expect decode +40%).
+3. ~~DFlash-2 drafter converter~~ — DONE same day: 118-135 tok/s with drafter (BENCHMARKS.md).
+4. ~~Bandwidth-balanced split~~ — RULED OUT by measurement: cards symmetric (843/892 GB/s read
+   stream), plain decode is Q4_K dequant-compute-bound (BANDWIDTH-CHECKS.md).
 5. Serving: port `serve/mg_server.py` (needs a tokenizer — build `llama-tokenize`-equivalent
    `m5n_tok` from llama.cpp sources, CPU-only) + run script with device masking +
    guard against another split engine sharing the same two cards.

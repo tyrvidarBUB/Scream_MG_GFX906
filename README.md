@@ -8,10 +8,12 @@ one **Instinct MI50** (16 GB, 0d:00.0). No upstream project carried engine-mg on
 (gfx906 "planned", engine-mg absent); [`Code-of-the-Geeks/scream-mi50`](https://github.com/Code-of-the-Geeks/scream-mi50)
 ports the MoE engines to gfx906 but does not include engine-mg. This repo is that missing piece.
 
-**Result (no drafter, first numbers):** decode **58.3 tok/s**, prefill **308 tok/s** on
-`Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf` loading **unpatched** — byte-identical greedy output
-vs llama.cpp CPU on the same file. That is **+86 % decode over llama.cpp on one VII** and above
-the reference NVIDIA pair's 52 tok/s plain decode. Details: [`BENCHMARKS.md`](BENCHMARKS.md).
+**Result:** decode **118-135 tok/s** with the DFlash-2 drafter (identity-preserving, verified),
+**58.3 tok/s** plain, prefill **308 tok/s** on `Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf` loading
+**unpatched** — byte-identical greedy output vs llama.cpp CPU on the same file. That is above
+the reference NVIDIA P100 pair's numbers (52 plain / 85-94 drafted) and ~4x llama.cpp decode on
+one VII. Details: [`BENCHMARKS.md`](BENCHMARKS.md); measurement notes and one retracted theory:
+[`BANDWIDTH-CHECKS.md`](BANDWIDTH-CHECKS.md).
 
 ## What engine-mg is
 
@@ -74,8 +76,13 @@ token ids:
 ```sh
 export HIP_VISIBLE_DEVICES=<idxA>,<idxB>    # two gfx906 cards; unset HSA_OVERRIDE_GFX_VERSION
 ./build-gfx906/mg-gfx906 --model Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf \
+    [--drafter dflash-MGmix.gguf] \
     --tokens prompt.bin --gen 512 --ctx 4096
 ```
+
+`--drafter` takes the DFlash-2 file (any of your own; ours comes from the Q4_K+BF16 conversion
+recipe in [`BENCHMARKS.md`](BENCHMARKS.md)) — with it the engine runs each prompt twice,
+drafted and undrafted, and asserts the outputs match.
 
 `prompt.bin` = little-endian int32 token ids (BOS token 200000 first). Tokenize with any GGUF
 tool (e.g. `llama-tokenize -m <same gguf> -f prompt.txt`). Greedy decoding; `tools/detok.py`
@@ -88,12 +95,12 @@ llama.cpp reference dump) carry over from upstream and work with the HIP build.
 
 * [x] builds clean for gfx906; loads UD-Q4_K_XL unpatched (7.34 GiB a card, ~27 s)
 * [x] correctness gate: greedy tokens byte-identical vs llama.cpp CPU (temp 0, same file)
-* [x] decode 58.3 tok/s (tg512 x3), prefill 308 tok/s (pp1901 x2), ctx 4096
-* [ ] DFlash-2 drafter — no published drafter file matches the loader's Q4_K+BF16 tensor
-      contract yet; converter from the BF16 original planned (in progress)
-* [ ] bandwidth-balanced split (FFN/vocab rows take arbitrary fractions; ~2:1 toward the VII
-      should lift decode toward ~85-95 tok/s — the even split is MI50-bound at ~96 % of its
-      ~484 GB/s line)
+* [x] decode 58.3 tok/s plain (tg512 x3), **118-135 tok/s with DFlash-2** (x3, `SAME` identity
+      checks), prefill 308 tok/s (pp1901 x2), ctx 4096
+* [x] DFlash-2 drafter working — converter recipe from the BF16 original in
+      [`BENCHMARKS.md`](BENCHMARKS.md) (no published GGUF fits the loader's Q4_K+BF16 contract)
+* [x] bandwidth checks done (see BANDWIDTH-CHECKS.md): cards symmetric, exchange ring not a
+      bottleneck, plain decode is Q4_K dequant-compute-bound — geometry rebalance ruled out
 * [ ] server bring-up (`serve/mg_server.py`) on these cards
 * [ ] vision path (upstream: "later", mmproj loader rejects F16 tensors)
 
@@ -107,5 +114,6 @@ gfx906 instruction facts: [Code-of-the-Geeks/gfx906-llama-kernels](https://githu
 ISA notes we verified ourselves and that shaped this port: **gfx906 has no MFMA** (matrix cores
 arrive at gfx908/CDNA), `v_pk_fma_f16` exists and `__hfma2` lowers to it, `v_dot4_i32_i8` (dp4a)
 is full-rate, `v_mul_lo_u32` is quarter-rate, vector LUT gathers lose to ALU recompute, and
-Q4_K-class matmuls top out around 400-480 GB/s effective on these cards — our decode reads
-7.89 GB a card per token at 58.8 tok/s = 464 GB/s: the even split is already at that ceiling.
+Q4_K-class matmuls top out around 400-480 GB/s effective on these cards — our plain decode
+reads 7.89 GB a card per token at 58.8 tok/s = 464 GB/s: inside that band while raw read
+streams hit ~850+, i.e. the dequant kernels, not the memory system, set the pace.
