@@ -2,8 +2,9 @@
 
 Box: Intel Xeon E5-2697 v4 (Broadwell-EP, X99-class board; PCIe gen3, no P2P between the two
 run cards), **Radeon VII**
-(16 GB HBM2, ~1000 GB/s, PCI 1002:66af) + **Instinct MI50** (16 GB HBM2, ~484 GB/s, PCI
-1002:66a1), both gfx906. A third MI50 32 GB runs production serving and is never addressed.
+(16 GB HBM2, 892 GB/s measured read, PCI 1002:66af) + **Instinct MI50** (16 GB HBM2, 843 GB/s
+measured read, PCI 1002:66a1), both gfx906. A third MI50 32 GB runs production serving and is
+never addressed.
 Model: `Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf` (28B dense, 731 tensors = 418 Q4_K + 313 F32),
 loaded **unpatched**. Engine: this repo; `mg-gfx906` sha256 `04de6d78…b107e` (the tree with
 `MG_X16`; the original gate build was `6b3b8daa…3026f`),

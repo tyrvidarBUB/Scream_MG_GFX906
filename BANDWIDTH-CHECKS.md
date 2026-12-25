@@ -17,8 +17,9 @@ the engine's two cards while idle):
 
 Conclusions:
 
-1. **The cards are effectively symmetric** for read streaming (nominal 1024 vs 2000 -> measured
-   843 vs 892). The "rebalance weights 2:1 toward the VII" plan is dead; the even split is
+1. **The cards are effectively symmetric** for read streaming (both nominal 1024 GB/s -> measured
+   843 vs 892; the VII's oft-quoted "2000" is its *effective memory clock* in Mbps, not bandwidth).
+   The "rebalance weights 2:1 toward the VII" plan is dead; the even split is
    geometrically right for this pair.
 2. **Decode is not memory-bound.** 7.89 GB a card per token at 58.8 tok/s = 464 GB/s = only
    ~55 % of the read ceiling. It lands exactly in the 400-480 GB/s band that

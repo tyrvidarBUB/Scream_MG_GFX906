@@ -78,12 +78,13 @@ untouched)
   |---|---|---|---|
   | decode (tg 512, x3) | **57.4-58.8 tok/s** | 52 | 31.5 |
   | prefill (pp ~1.9k) | **307.8-308.2 tok/s** | 433 @3.6k | 257-267 @pp2048 |
-* Bandwidth note: 7.89 GB of weights per card per token -> the MI50-16 side takes ~16.3 ms/token
-  at its ~484 GB/s line; 58.8 tok/s is ~96% of that. **Decode is MI50-16-bound**; the VII has
-  ~2x bandwidth. A bandwidth-balanced split (weights 2:1 to the VII; FFN rows + vocab rows
-  already carry arbitrary fractions in the loader, attention is GQA-group-quantized -> still
-  even) projects to a ~85-95 tok/s ceiling — the top decode lever (upstream geometry change,
-  keep as an opt-in ratio switch).
+* Bandwidth note (corrected 24 Dec — the original here is retracted; see BANDWIDTH-CHECKS.md):
+  measured read-stream ceilings are MI50-16 **843** / VII **892** GB/s, so the cards are
+  symmetric, and plain decode's 464 GB/s/card is ~55 % of the read ceiling — it lands in the
+  Q4_K dequant-compute band (§2.10 field guide), i.e. decode is INSTRUCTION-bound, not
+  memory-bound. The earlier "~484 GB/s line / MI50-bound / 2:1 weights rebalance" reasoning was
+  wrong on two counts: 484 GB/s is the *MI25's* spec, not the MI50's (1024 nominal / 843
+  measured), and the rebalance lever is dead.
 * Prefill is compute-bound on the f16 path. ISA facts verified 24 Dec with our own toolchain
   (llvm-mc/objdump probes against the shipped toolchain): `__hfma2` DOES lower to packed
   `v_pk_fma_f16` on gfx906 (scream-mi50's FINDINGS right, an early note of mine doubting that
