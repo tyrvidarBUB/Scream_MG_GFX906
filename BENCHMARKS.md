@@ -102,6 +102,22 @@ exactly the kernels the env switches replace.
 31,201-token fresh prefill: **414.5 tok/s** on the tuned f16 wire (360 bit-exact; 333.5 at the
 first-tuned config) — the 2048 sliding window keeps prefill linear, no cliff out to 30k+.
 
+## Reading and writing at real depth (98,394-token prompt, 1M ctx)
+
+| | ours (tuned, f16 wire) | ours (bit-exact) | 2× P100 (their sheet) |
+|---|---|---|---|
+| reading 98,394 tokens | **334 tok/s** | 287.5 | 405 |
+| writing at that depth, drafted | **75.2** (`SAME`) | 76.4 | 63-68 |
+| writing there, plain | 42.8 | 42.9 | — |
+
+Two honest facts in these numbers. Depth does cost: a plain token is 23.4 ms at ~98k vs
+16.7 ms at 2k, because the 13 global-attention layers read every position (the 2048 sliding
+window covers the other 35). And the f16 wire sped up the deep **read** (+16 %) while, as
+always, leaving the write alone — decode never rides it. Draft acceptance deep in a long
+context stayed at 7.06 tok/round, so the speculative gain survives depth: **their
+write-at-depth figure is beaten by 11-19 %, while their unlocked-185 W long read still
+leads.**
+
 ## Draft acceptance is content-dependent (honest numbers)
 
 The engine runs drafted and undrafted passes per prompt and asserts identity (`SAME` on every
