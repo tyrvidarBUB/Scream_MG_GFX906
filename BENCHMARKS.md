@@ -1,6 +1,7 @@
 # Benchmarks — engine-mg on gfx906 (Radeon VII + MI50 16 GB)
 
-Box: desktop (Threadripper-class, PCIe, no P2P between the two run cards), **Radeon VII**
+Box: Intel Xeon E5-2697 v4 (Broadwell-EP, X99-class board; PCIe gen3, no P2P between the two
+run cards), **Radeon VII**
 (16 GB HBM2, ~1000 GB/s, PCI 1002:66af) + **Instinct MI50** (16 GB HBM2, ~484 GB/s, PCI
 1002:66a1), both gfx906. A third MI50 32 GB runs production serving and is never addressed.
 Model: `Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf` (28B dense, 731 tensors = 418 Q4_K + 313 F32),
