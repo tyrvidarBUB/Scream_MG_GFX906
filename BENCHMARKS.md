@@ -107,7 +107,7 @@ first-tuned config) — the 2048 sliding window keeps prefill linear, no cliff o
 
 | | ours (tuned, f16 wire) | ours (bit-exact) | 2× P100 (their sheet) |
 |---|---|---|---|
-| reading 98,394 tokens | **334 tok/s** | 287.5 | 405 |
+| reading 98,394 tokens | **334 tok/s** | 288 | 405 |
 | writing at that depth, drafted | **75.2** (`SAME`) | 76.4 | 63-68 |
 | writing there, plain | 42.8 | 42.9 | — |
 
