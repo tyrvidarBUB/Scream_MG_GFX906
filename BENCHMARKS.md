@@ -58,6 +58,52 @@ Greedy 24-token continuation of a 20-token code prompt, engine-mg gfx906 vs llam
 (` ```python\ndef merge_sorted_lists(list1, list2):\n merged = []\n i = j = 0 `). The engine's
 `tools/compare.py` (KLD + top-1 vs a llama.cpp `ref_dump` reference) is the fuller upstream gate.
 
+## Tuned config for gfx906 (measured, this pair)
+
+```sh
+export MG_FA=1 MG_CHUNK=2048 MG_WATTN=0     # +13 % prefill, +5 % plain decode
+```
+
+| switch | pp1901 | tg256 | verdict |
+|---|---|---|---|
+| defaults (`MG_FA=3`, chunk 1024, `MG_WATTN=1`) | 308 | 57.6 | baseline |
+| **`MG_FA=1`** (f16 `k_fa` attention) | **349** | — | ISA audit: default `k_fa2<0,0>` spills **744 B** of registers; clean `k_fa` wins |
+| **`MG_CHUNK=2048`** | +6 % | — | (combined above) |
+| **`MG_WATTN=0`** | — | **60.4** | `k_wattn<8,2>` spills 136 B; plain-decode win, drafter-neutral |
+| `MG_PF3=0` | 277 | — | keep default 4 (k_gemm3 earns its name) |
+| `MG_PF3=2/6/8`, `MG_SWZ`, `MG_DOT`, `MG_GRAPH=1`, `MG_FOLD=1`, `MG_XW=1`, `MG_EMB_RAM=0`, `GPU_MAX_HW_QUEUES=1/2/4` | ~349 | ~57-58 | noise — the remaining knobs don't move this ISA |
+
+Register/occupancy audit (whole-engine device-only ISA dump): all prefill GEMMs run 251-256
+VGPR = 1 wave/SIMD by upstream design (NVIDIA maxreg lineage) — fine, prefill already matches
+the ISA's FMA rate; decode kernels are spill-free (48-181 VGPR). The two spill hotspots are
+exactly the kernels the env switches replace.
+
+## Context-length checks
+
+| ctx | VRAM a card (model / +drafter) | decode |
+|---|---|---|
+| 4k | 7.31 / 8.37 GiB | 58.3 / 135.1 |
+| 32k | 7.78 GiB | — |
+| **1,048,576** | **14.08 / 15.14 GiB — fits both** | **58.8 / 121.6** (SAME) |
+
+31,201-token fresh prefill: **333.5 tok/s** sustained — the 2048 sliding window keeps prefill
+linear, no cliff out to 30k+.
+
+## Draft acceptance is content-dependent (honest numbers)
+
+The engine runs drafted and undrafted passes per prompt and asserts identity (`SAME` on every
+run here, all configs). Acceptance on this drafter build:
+
+| workload | tokens/round | accept | tg tok/s (plain: ~58-60) |
+|---|---|---|---|
+| repetitive code prompt @ 1.9k ctx | 7.5-7.7 | ~100 % | **135** |
+| short code prompt, tg 171-256 | 4.7 | 82 % | **118** |
+| long-form prose essay (25 tok prompt, EOS @ 1187) | 2.0 | 54 % | **79** |
+
+So: **79-135 tok/s with drafter**, never below plain decode. An 8-row verification window costs
+only ~1.9-2.8x a single-token pass — the speculative machinery is nearly free; the game is
+acceptance.
+
 ## Reference points
 
 | config | prefill | decode | note |

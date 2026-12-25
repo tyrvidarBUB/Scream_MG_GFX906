@@ -8,11 +8,13 @@ one **Instinct MI50** (16 GB, 0d:00.0). No upstream project carried engine-mg on
 (gfx906 "planned", engine-mg absent); [`Code-of-the-Geeks/scream-mi50`](https://github.com/Code-of-the-Geeks/scream-mi50)
 ports the MoE engines to gfx906 but does not include engine-mg. This repo is that missing piece.
 
-**Result:** decode **118-135 tok/s** with the DFlash-2 drafter (identity-preserving, verified),
-**58.3 tok/s** plain, prefill **308 tok/s** on `Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf` loading
-**unpatched** — byte-identical greedy output vs llama.cpp CPU on the same file. That is above
-the reference NVIDIA P100 pair's numbers (52 plain / 85-94 drafted) and ~4x llama.cpp decode on
-one VII. Details: [`BENCHMARKS.md`](BENCHMARKS.md); measurement notes and one retracted theory:
+**Result:** decode **79-135 tok/s** with the DFlash-2 drafter (identity-preserving, verified;
+band depends on draft acceptance — content type), **58-60 tok/s** plain, prefill **349 tok/s**
+tuned (308 default) on `Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf` loading **unpatched** —
+byte-identical greedy output vs llama.cpp CPU on the same file. **1M context fits both cards
+(15.1 GiB each incl. drafter) at 121.6 tok/s.** Above the reference NVIDIA P100 pair's numbers
+(52 plain / 85-94 drafted, 433 reading) and ~4x llama.cpp decode on one VII. Details:
+[`BENCHMARKS.md`](BENCHMARKS.md); measurement notes and one retracted theory:
 [`BANDWIDTH-CHECKS.md`](BANDWIDTH-CHECKS.md).
 
 ## What engine-mg is
@@ -75,14 +77,16 @@ token ids:
 
 ```sh
 export HIP_VISIBLE_DEVICES=<idxA>,<idxB>    # two gfx906 cards; unset HSA_OVERRIDE_GFX_VERSION
+export MG_FA=1 MG_CHUNK=2048 MG_WATTN=0     # tuned for gfx906: +13 % prefill, +5 % decode
 ./build-gfx906/mg-gfx906 --model Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf \
     [--drafter dflash-MGmix.gguf] \
     --tokens prompt.bin --gen 512 --ctx 4096
 ```
 
 `--drafter` takes the DFlash-2 file (any of your own; ours comes from the Q4_K+BF16 conversion
-recipe in [`BENCHMARKS.md`](BENCHMARKS.md)) — with it the engine runs each prompt twice,
-drafted and undrafted, and asserts the outputs match.
+recipe in [`BENCHMARKS.md`](BENCHMARKS.md), 1.74 GB = 1.00 GiB a card) — with it the engine
+runs each prompt twice, drafted and undrafted, and asserts the outputs match. `--ctx 1048576`
+fits on 2x16 GB cards (14.1 GiB each, 15.1 with drafter) with no decode penalty.
 
 `prompt.bin` = little-endian int32 token ids (BOS token 200000 first). Tokenize with any GGUF
 tool (e.g. `llama-tokenize -m <same gguf> -f prompt.txt`). Greedy decoding; `tools/detok.py`
