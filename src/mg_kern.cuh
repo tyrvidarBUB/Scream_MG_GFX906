@@ -780,6 +780,76 @@ __global__ void __launch_bounds__(1024) k_join(const float* __restrict__ part, X
         }
     }
 }
+// x_wait16, k_join16 (24 Dec, gfx906 port, MG_X16): the exchange's f16 wire. The cards' PCIe has
+// no P2P here — the partials ride the mapped-host ring word by word (8 B: a count and the value)
+// at ~13 GB/s, and k_join spends a quarter of a read on it. f16 partials (k_gemm3's P16) halve
+// the wire: a word carries a half2. LOSSY — the cross-card sum adds f16-rounded partials — the
+// same per-element order, both cards alike. Prefill only (no graphs' dtok, no sent fusion).
+__device__ __forceinline__ unsigned x_wait16(const volatile unsigned long long* o, size_t i, unsigned k) {
+    unsigned long long w = o[i];
+    if ((unsigned) (w >> 32) != k + 1) {
+        const long long t0 = clock64();
+        do {
+            w = o[i];
+            if (clock64() - t0 > 30000000000LL) {
+                printf("mg: exchange16 %u waits too long\n", k);
+                __trap();
+            }
+        } while ((unsigned) (w >> 32) != k + 1);
+    }
+    return (unsigned) w;
+}
+__global__ void __launch_bounds__(1024) k_join16(const __half* __restrict__ part, Xch X, unsigned k, int c, float* __restrict__ x,
+                                                 const float* __restrict__ pw, const float* __restrict__ wn, float* __restrict__ xa,
+                                                 __half* __restrict__ xa16) {
+    // NH half2s a row, 2 NH = N floats; grids, waits and adds as k_join.
+    __shared__ float red[32];
+    const int t = blockIdx.x;
+    constexpr int NH = N / 2, PT = (NH + 1023) / 1024;
+    const size_t base = (size_t) (k % XSLOTS) * X.slot + (size_t) t * NH, row = (size_t) t * NH;
+    for (int j = 0; j < PT; ++j) {
+        const int i = threadIdx.x + 1024 * j;
+        if (i < NH) X.send[base + i] = ((unsigned long long) (k + 1) << 32) | *(const unsigned*) (part + 2 * row + 2 * (size_t) i);
+    }
+    float s[2 * PT], sq = 0.f;
+#pragma unroll
+    for (int j = 0; j < PT; ++j) {
+        const int i = threadIdx.x + 1024 * j;
+        s[2 * j] = s[2 * j + 1] = 0.f;
+        if (i < NH) {
+            const unsigned w = x_wait16(X.recv, base + i, k);
+            const float o0 = __half2float(__ushort_as_half((unsigned short) w)), o1 = __half2float(__ushort_as_half((unsigned short) (w >> 16)));
+            const float m0 = __half2float(part[2 * row + 2 * (size_t) i]), m1 = __half2float(part[2 * row + 2 * (size_t) i + 1]);
+            s[2 * j] = c == 0 ? m0 + o0 : o0 + m0;
+            s[2 * j + 1] = c == 0 ? m1 + o1 : o1 + m1;
+            sq = fmaf(s[2 * j], s[2 * j], sq), sq = fmaf(s[2 * j + 1], s[2 * j + 1], sq);
+        }
+    }
+    const float sc = rsqrtf(block_sum(sq, red) / N + EPS_POST);
+    float ss2 = 0.f;
+#pragma unroll
+    for (int j = 0; j < PT; ++j) {
+        const int e = 2 * (threadIdx.x + 1024 * j);
+        if (e < N) {
+            const size_t r = (size_t) t * N;
+            s[2 * j] = x[r + e] + s[2 * j] * sc * pw[e]; x[r + e] = s[2 * j];
+            s[2 * j + 1] = x[r + e + 1] + s[2 * j + 1] * sc * pw[e + 1]; x[r + e + 1] = s[2 * j + 1];
+            ss2 = fmaf(s[2 * j], s[2 * j], ss2), ss2 = fmaf(s[2 * j + 1], s[2 * j + 1], ss2);
+        }
+    }
+    const float sc2 = rsqrtf(block_sum(ss2, red) / N + EPS);
+#pragma unroll
+    for (int j = 0; j < PT; ++j) {
+        const int e = 2 * (threadIdx.x + 1024 * j);
+        if (e < N) {
+            const size_t r = (size_t) t * N;
+            const float v0 = s[2 * j] * sc2 * wn[e], v1 = s[2 * j + 1] * sc2 * wn[e + 1];
+            if (xa) xa[r + e] = v0, xa[r + e + 1] = v1;
+            if (xa16) *(__half2*) (xa16 + r + e) = __floats2half2_rn(v0, v1);
+        }
+    }
+}
+
 // k_join_dma (20 Dec, reading): the same sums as k_join, but the other card's partials (f32, no counts) are already in this card's
 // own memory: a copy engine moved them (cudaMemcpyPeerAsync) and the stream waited on the other card's event. Grid T blocks of 1024
 __global__ void __launch_bounds__(1024) k_join_dma(const float* __restrict__ part, const float* __restrict__ other, int c, float* __restrict__ x,

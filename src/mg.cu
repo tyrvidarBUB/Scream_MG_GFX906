@@ -113,6 +113,7 @@ struct Card {
     int* htok = nullptr;    // page-locked: the same, copied to dtok at the start of every token
     cudaGraphExec_t g1 = nullptr;   // one token, captured at the first
     float* dinbox = nullptr;        // reading's exchange: the other card's partials, XSLOTS x the largest chunk x N (f32)
+    __half* part16 = nullptr;       // MG_X16: k_gemm3's f16 partials for k_join16, [T][N] f16 (the wire's half size)
     cudaEvent_t evx[XSLOTS] = {};   // this card's copy of exchange k done (slot k % XSLOTS)
     cudaStream_t st2{};             // reading's copies of a split product
     cudaEvent_t evg[4] = {};        // a split product's part done
@@ -267,6 +268,7 @@ static void load_card(Model& M, int c) {
     K.xa16 = halloc(K, (T + 128) * N), K.o16 = halloc(K, (T + 128) * QC), K.h16 = halloc(K, (T + 128) * FFC);   // + 128: k_gemm3 reads whole tiles
     K.dtok = (int*) dalloc(K, 64);
     K.dinbox = falloc(K, (size_t) XSLOTS * T * N);
+    if (env("MG_X16") && std::atoi(env("MG_X16"))) K.part16 = halloc(K, (size_t) T * N);
     for (auto& e : K.evx) CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
     for (auto& e : K.evg) CK(cudaEventCreateWithFlags(&e, cudaEventDisableTiming));
     CK(cudaStreamCreateWithFlags(&K.st2, cudaStreamNonBlocking));
@@ -350,7 +352,8 @@ static void setup_xch(Model& M) {
         }
         for (int c = 0; c < NC; ++c) M.cards[c].XF = XchF{in[1 - c], in[c]};
     }
-    std::fprintf(stderr, "mg: exchange %s\n", p2p ? "card to card (P2P)" : "through mapped host memory");
+    std::fprintf(stderr, "mg: exchange %s%s\n", p2p ? "card to card (P2P)" : "through mapped host memory",
+                 (env("MG_X16") && std::atoi(env("MG_X16"))) ? " in f16 (MG_X16: lossy, partials rounded to f16)" : "");
 }
 
 // 20 Dec (evening, from engine-m5n): card 1's work on one thread that lives as long as the program instead of a new thread a
@@ -680,7 +683,8 @@ struct Engine {
     // (rec) so that each waits on the other's event of this exchange, not an older one. Two slots, as k_join's inbox.
     // W (the product making the partials) with MG_XSPLIT=H > 1 (default 2): the product runs in H parts of the chunk's tokens and each
     // part's copy (second stream st2) overlaps the next part's product; the same products, the same bits (default 4)
-    int xdma = env("MG_XDMA") ? std::atoi(env("MG_XDMA")) : 1;
+    int x16 = env("MG_X16") ? std::atoi(env("MG_X16")) : 0;   // gfx906 port: f16 exchange wire (lossy, prefill) — forces the XDMA=0 path
+    int xdma = !x16 && (env("MG_XDMA") ? std::atoi(env("MG_XDMA")) : 1);
     int xsplit = env("MG_XSPLIT") ? std::max(1, std::min(4, std::atoi(env("MG_XSPLIT")))) : 4;   // 20 Dec: 1 314, 2 322, 4 326 tok/s
     std::atomic<unsigned> rec[NC] = {};
     void xjoin_dma(Card& K, int c, int T, const float* pw, const float* wn, float* xa, __half* xa16, const Mat* W = nullptr,
@@ -829,9 +833,13 @@ struct Engine {
                 xjoin_dma(K, c, T, L.pa, L.fn, nullptr, K.xa16, &L.o, K.o16);
             } else {
                 if (one) mv2<0>(K, L.o, K.o, K.part, co, true);
+                else if (x16 && !dtok) gemm_q4k(L.o.d, L.o.rows, L.o.nb, K.o16, T, K.part, N, K.st, (__half2*) K.part16);
                 else gemm_q4k(L.o.d, L.o.rows, L.o.nb, K.o16, T, K.part, N, K.st);
-                k_join<<<T, 1024, 0, K.st>>>(K.part, K.X, dtok ? 0u : K.jk++, c, K.x, L.pa, L.fn, one ? K.xa : nullptr, one ? nullptr : K.xa16,
-                                             one && send, dtok, 2u * il);
+                if (x16 && !one && !dtok)
+                    k_join16<<<T, 1024, 0, K.st>>>(K.part16, K.X, K.jk++, c, K.x, L.pa, L.fn, nullptr, K.xa16);
+                else
+                    k_join<<<T, 1024, 0, K.st>>>(K.part, K.X, dtok ? 0u : K.jk++, c, K.x, L.pa, L.fn, one ? K.xa : nullptr, one ? nullptr : K.xa16,
+                                                 one && send, dtok, 2u * il);
             }
             if (one) {
                 mv2<0>(K, L.gu, K.xa, K.gu, cg);
@@ -839,10 +847,12 @@ struct Engine {
             } else {
                 gemm_q4k(L.gu.d, L.gu.rows, L.gu.nb, K.xa16, T, K.gu, 2 * FFC, K.st);
                 k_swiglu16<<<cdiv(T * FFC, 256), 256, 0, K.st>>>(K.gu, K.h16, T);
-                if (!xdma) gemm_q4k(L.fd.d, L.fd.rows, L.fd.nb, K.h16, T, K.part, N, K.st);
+                if (!xdma) gemm_q4k(L.fd.d, L.fd.rows, L.fd.nb, K.h16, T, K.part, N, K.st, x16 && !one && !dtok ? (__half2*) K.part16 : nullptr);
             }
             const float* wn = lastl ? K.onorm : K.L[(size_t) il + 1].an;
             if (!one && xdma) xjoin_dma(K, c, T, L.pf, wn, lastl ? K.xa : nullptr, lastl ? nullptr : K.xa16, &L.fd, K.h16);
+            else if (x16 && !one && !dtok)
+                k_join16<<<T, 1024, 0, K.st>>>(K.part16, K.X, K.jk++, c, K.x, L.pf, wn, lastl ? K.xa : nullptr, lastl ? nullptr : K.xa16);
             else k_join<<<T, 1024, 0, K.st>>>(K.part, K.X, dtok ? 0u : K.jk++, c, K.x, L.pf, wn, (one || lastl) ? K.xa : nullptr,
                                               (one || lastl) ? nullptr : K.xa16, one && send, dtok, 2u * il + 1);
         }

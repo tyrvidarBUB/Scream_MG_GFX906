@@ -62,17 +62,29 @@ Greedy 24-token continuation of a 20-token code prompt, engine-mg gfx906 vs llam
 ## Tuned config for gfx906 (measured, this pair)
 
 ```sh
-export MG_FA=1 MG_CHUNK=2048 MG_WATTN=0     # +13 % prefill, +5 % plain decode
+export MG_FA=1 MG_CHUNK=2048 MG_WATTN=0 MG_XDMA=0    # bit-exact: +31 % prefill, +5 % decode
+export MG_X16=1                                      # opt-in: f16 exchange wire, +44 % prefill (lossy)
 ```
 
 | switch | pp1901 | tg256 | verdict |
 |---|---|---|---|
-| defaults (`MG_FA=3`, chunk 1024, `MG_WATTN=1`) | 308 | 57.6 | baseline |
+| defaults (`MG_FA=3`, chunk 1024, `MG_WATTN=1`, `MG_XDMA=1`) | 308 | 57.6 | baseline |
 | **`MG_FA=1`** (f16 `k_fa` attention) | **349** | — | ISA audit: default `k_fa2<0,0>` spills **744 B** of registers; clean `k_fa` wins |
 | **`MG_CHUNK=2048`** | +6 % | — | (combined above) |
 | **`MG_WATTN=0`** | — | **60.4** | `k_wattn<8,2>` spills 136 B; plain-decode win, drafter-neutral |
+| **`MG_XDMA=0`** (SM copies, not the copy engine) | **403** | 60 | the copy-engine exchange (`MG_XDMA=1`, NVLink-era default) costs ~1 s of serialization per 1901-token read on this PCIe box |
+| **`MG_X16=1`** (f16 exchange wire — *lossy, opt-in*) | **450** | 60 | halves the wire bytes; see the lossy section below |
 | `MG_PF3=0` | 277 | — | keep default 4 (k_gemm3 earns its name) |
-| `MG_PF3=2/6/8`, `MG_SWZ`, `MG_DOT`, `MG_GRAPH=1`, `MG_FOLD=1`, `MG_XW=1`, `MG_EMB_RAM=0`, `GPU_MAX_HW_QUEUES=1/2/4` | ~349 | ~57-58 | noise — the remaining knobs don't move this ISA |
+| `MG_PF3=2/6/8`, `MG_SWZ`, `MG_DOT`, `MG_GRAPH=1`, `MG_FOLD=1`, `MG_XW=1`, `MG_EMB_RAM=0`, `MG_HALVES=0`, `GPU_MAX_HW_QUEUES=1/2/4` | ~349 | ~57-58 | noise once `MG_XDMA=0` lands (HALVES is moot without the copy engine) |
+
+Why prefill moved 308 → 450: a rocprofv3 kernel trace says the read is ~85 % `k_gemm3` and the
+rest is the **cross-card exchange** — and on this X99-class board there is no GPU P2P between the
+cards (`hipDeviceCanAccessPeer = 0`, verified with `probes/p2p_probe.hip`), so partials ride a
+mapped-host-memory ring at its 13.6 GB/s write / 12.3 GB/s read ceiling
+(`probes/ringbw.hip`) — at word granularity, which is also the DMA ceiling here. With no P2P the
+copy-engine path (upstream default, designed for NVLink) just serializes behind per-hop event
+waits; SM copies win ~13 %, and an f16 wire (half the bytes) wins ~10 % more. Decode doesn't use
+this exchange and is unaffected in every configuration.
 
 Register/occupancy audit (whole-engine device-only ISA dump): all prefill GEMMs run 251-256
 VGPR = 1 wave/SIMD by upstream design (NVIDIA maxreg lineage) — fine, prefill already matches
@@ -87,8 +99,8 @@ exactly the kernels the env switches replace.
 | 32k | 7.78 GiB | — |
 | **1,048,576** | **14.08 / 15.14 GiB — fits both** | **58.8 / 121.6** (SAME) |
 
-31,201-token fresh prefill: **333.5 tok/s** sustained — the 2048 sliding window keeps prefill
-linear, no cliff out to 30k+.
+31,201-token fresh prefill: **414.5 tok/s** on the tuned f16 wire (360 bit-exact; 333.5 at the
+first-tuned config) — the 2048 sliding window keeps prefill linear, no cliff out to 30k+.
 
 ## Draft acceptance is content-dependent (honest numbers)
 
@@ -104,6 +116,25 @@ run here, all configs). Acceptance on this drafter build:
 So: **79-135 tok/s with drafter**, never below plain decode. An 8-row verification window costs
 only ~1.9-2.8x a single-token pass — the speculative machinery is nearly free; the game is
 acceptance.
+
+## The f16 exchange wire (`MG_X16=1`) — what "lossy" costs, measured
+
+The ring carries 8-byte words (a 32-bit count and a value) at 13.6 GB/s; the partials crossing
+it are `T x 5120` f32 twice per layer per chunk. `MG_X16=1` sends them as f16 pairs (a word now
+carries two values — same count protocol), produced almost free by `k_gemm3`, whose accumulator
+*is* f16 pairs until the fold. Bytes per hop halve, `k_join16` time halves, prefill gains ~10 %.
+Decode paths never touch it (verified: tg and drafted tg identical with it on).
+
+Measured cost (greedy, same weights, same everything else):
+
+* 256-token generation from the code prompt: **byte-identical** token stream vs the f32 wire.
+* 31,200 tokens of real text through `--nll`: mean NLL 0.0029 and top-token agreement 99.95 %
+  on **both** wires — the f16 rounding doesn't move the logit distribution measurably.
+* Free-running 1024-token prose: first token difference at position **101** — greedy argmax
+  amplifies the tiny numeric delta into a different (still coherent) trajectory, exactly like
+  any reordering of a non-associative sum. Short generations rarely diverge; nothing degrades,
+  but the byte-for-byte guarantee vs the f32 pipeline is gone. So it is **opt-in, default off**
+  — the same class of switch as upstream's own `MG_PF_HALF`.
 
 ## Reference points
 

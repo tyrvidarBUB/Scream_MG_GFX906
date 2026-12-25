@@ -9,11 +9,14 @@ one **Instinct MI50** (16 GB, 0d:00.0). No upstream project carried engine-mg on
 ports the MoE engines to gfx906 but does not include engine-mg. This repo is that missing piece.
 
 **Result:** decode **79-135 tok/s** with the DFlash-2 drafter (identity-preserving, verified;
-band depends on draft acceptance — content type), **58-60 tok/s** plain, prefill **349 tok/s**
-tuned (308 default) on `Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf` loading **unpatched** —
-byte-identical greedy output vs llama.cpp CPU on the same file. **1M context fits both cards
+band depends on draft acceptance — content type), **58-60 tok/s** plain, prefill **403 tok/s**
+bit-exact-tuned (**450** opt-in f16 exchange wire; 308 default) on
+`Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf` loading **unpatched** — byte-identical greedy output vs
+llama.cpp CPU on the same file. **1M context fits both cards
 (15.1 GiB each incl. drafter) at 121.6 tok/s.** Above the reference NVIDIA P100 pair's numbers
-(52 plain / 85-94 drafted, 433 reading) and ~4x llama.cpp decode on one VII. Details:
+(52 plain / 85-94 drafted) and ~4x llama.cpp decode on
+one VII — prefill reaches their ballpark (450 vs their 433 at 125 W capped clocks, bit-exact
+403 = 93 %). Details:
 [`BENCHMARKS.md`](BENCHMARKS.md); measurement notes and one retracted theory:
 [`BANDWIDTH-CHECKS.md`](BANDWIDTH-CHECKS.md).
 
@@ -77,7 +80,8 @@ token ids:
 
 ```sh
 export HIP_VISIBLE_DEVICES=<idxA>,<idxB>    # two gfx906 cards; unset HSA_OVERRIDE_GFX_VERSION
-export MG_FA=1 MG_CHUNK=2048 MG_WATTN=0     # tuned for gfx906: +13 % prefill, +5 % decode
+export MG_FA=1 MG_CHUNK=2048 MG_WATTN=0 MG_XDMA=0   # tuned for gfx906: +31 % prefill, +5 % decode
+export MG_X16=1                            # optional: f16 exchange wire, +44 % prefill total (lossy, opt-in)
 ./build-gfx906/mg-gfx906 --model Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf \
     [--drafter dflash-MGmix.gguf] \
     --tokens prompt.bin --gen 512 --ctx 4096

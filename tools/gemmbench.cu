@@ -111,6 +111,10 @@ int main(int argc, char** argv) {
         const float tC = time([&]() { k_gemm<DenseH, 256, 16, 8, 8><<<g4, 256>>>(ph); });
         const float tD = time([&]() { k_gemm<DenseH, 256, 16, 8, 8, 100000><<<g4, 256>>>(ph); });
         const float tE = time([&]() { k_gemm<DenseK, 128, 8, 8, 4><<<g2, 128>>>(pk); });
+#ifdef FNX_GFX906
+        // gfx906 port: the cuBLAS comparison rows are not built (no BLAS link; see gemm_half in mg_pf.cuh).
+        const float tF = 0.f, tG = 0.f;
+#else
         static cublasHandle_t hb = nullptr;
         if (!hb) cublasCreate(&hb);
         __half* Yh;
@@ -120,6 +124,7 @@ int main(int argc, char** argv) {
         const float tF = time([&]() { cublasHgemm(hb, CUBLAS_OP_T, CUBLAS_OP_N, s.M, T, K, &one, Wh, K, X, K, &zero, Yh, s.M); });
         const float tG = time([&]() { cublasGemmEx(hb, CUBLAS_OP_T, CUBLAS_OP_N, s.M, T, K, &onef, Wh, CUDA_R_16F, K, X, CUDA_R_16F, K, &zerof, Y, CUDA_R_32F, s.M, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT); });
         CK(cudaFree(Yh));
+#endif
         std::printf("%-5s M %5d K %5d T %d:", s.name, s.M, K, T);
         const char* nm[] = {"A", "B nofold", "C f16w", "D f16w nofold", "E tile2", "F cublasHgemm", "G cublas f32acc"};
         const float tt[] = {tA, tB, tC, tD, tE, tF, tG};

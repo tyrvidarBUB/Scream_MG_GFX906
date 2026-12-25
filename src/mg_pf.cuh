@@ -339,12 +339,12 @@ inline void pf_half_report() {
 // same order whatever the tile: the same bits
 inline int g_gemm = std::getenv("MG_GEMM") ? std::atoi(std::getenv("MG_GEMM")) : 4;   // 20 Dec: 4 (128 x 128) +4 %, the same bits
 inline int g_fold = std::getenv("MG_FOLD") ? std::atoi(std::getenv("MG_FOLD")) : 1;   // tile 2: k-steps a fold; tile 4: 1 plain, 2 / 4 plain every 2 / 4 k-steps, 3 pairs, 5 pairs every 2
-inline void gemm_q4k(const uint8_t* W, int M, int nb, const __half* X, int T, float* Y, int ldy, cudaStream_t st) {
+inline void gemm_q4k(const uint8_t* W, int M, int nb, const __half* X, int T, float* Y, int ldy, cudaStream_t st, __half2* P16 = nullptr) {
     if (!g_il && g_pf_half >= 2 && (g_pf_half == 3 || (size_t) M * nb * QK >= (size_t) 50000000)) {   // 2: gate|up (133 M), down (66 M)
         gemm_half(W, M, nb, X, T, Y, ldy, st);
         return;
     }
-    if (g_il && gemm3(W, M, nb, X, T, Y, ldy, st)) return;
+    if (g_il && gemm3(W, M, nb, X, T, Y, ldy, st, P16)) return;
     if (g_il) {
         // tiles of 128 tokens; a rest of up to 64 in tiles of its size (22 Dec: a tile costs the same however many of its tokens are real,
         // so 175 tokens cost 256). The same bits in every tile

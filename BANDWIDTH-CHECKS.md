@@ -32,3 +32,19 @@ Conclusions:
 4. `GPU_MAX_HW_QUEUES` sweep {default,1,2,4}: 59.4 / 59.3 / 59.0 / 58.9 tg256 — noise. No free
    launch-side wins (and no HW-queue deadlock from the host-ring spin-waits at any setting).
 5. Spec-sheet bandwidth numbers were the trap; **measure read-stream first, theorize second.**
+
+## The ring wire, measured where the engine actually rides it (later that evening)
+
+The optimization pass needed the exact ceiling of the exchange's memory, so two more probes:
+
+* `probes/p2p_probe.hip` — between these two cards `hipDeviceCanAccessPeer = 0`: no PCIe P2P on
+  this X99-class board (E5-2697 v4), so the exchange is the mapped-host-memory ring, always.
+* `probes/ringbw.hip` — that ring from a GPU kernel: **13.6 GB/s writes / 12.3 GB/s reads** at
+  the engine's 8-byte word granularity (count + value), 13.2/14.3 GB/s through the copy engines.
+  Batching to 16–32 bytes per thread *hurts* (2-3 GB/s — the write-combining window up front is
+  small; the engine's word-per-element protocol is already at the wire's ceiling).
+
+Consequences, all confirmed at 400+ tok/s in BENCHMARKS.md: reading the peer's partials *in
+place* (`MG_XDMA=0`) beats the copy-engine pipeline only because the alternative pays the same
+wire *plus* per-hop event serialization; and the lever that beats the wire at all is fewer
+bytes — two f16 partials per word (`MG_X16=1`, +10 % prefill, measured cost documented there).

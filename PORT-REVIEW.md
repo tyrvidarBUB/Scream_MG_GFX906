@@ -115,14 +115,31 @@ has Q4_K_M 1.88 GB — mixed Q6_K, rejected). No local file loads as-is. Plan: s
 per-tensor converter from `dflash-...-BF16.gguf` (5.56 GB) quantizing only the matrices the
 engine Q4_K-loads. Engine runs fine without the drafter (verified).
 
+## 5c. Post-publication port addition (24 Dec evening): the f16 exchange wire, `MG_X16`
+
+Profiling the tuned engine (rocprofv3) said prefill is ~85 % `k_gemm3` and the rest is the
+cross-card exchange, and the wire under it is a mapped-host ring at 13.6/12.3 GB/s r/w
+(BANDWIDTH-CHECKS.md; P2P is off the table on this board). So: send fewer bytes. `k_gemm3`
+already keeps its products as f16 pairs until the fold, so it gained an optional `P16` output
+(one `cvt` pair per row-octet, beside the f32 store), a new `k_join16` sends one 64-bit ring
+word per **two** partials (same count-tagged protocol), and `MG_X16=1` routes both reading
+hops (Wo, Wdown) through it. ~10 % prefill on top of `MG_XDMA=0`, decode paths untouched.
+
+Lossy by construction (the cross-card sum adds f16-rounded partials) — measured cost in
+BENCHMARKS.md: byte-identical 256-token greedy output vs the f32 wire, identical mean NLL and
+top-token agreement over 31k real tokens, greedy prose trajectories separate after ~100
+tokens. Default **off**; the engine prints `exchange ... in f16 (MG_X16: lossy...)` at start
+so no one runs it by accident. Files touched: `mg_pf3.cuh` (P16 out), `mg_kern.cuh`
+(`k_join16`/`x_wait16`), `mg_pf.cuh` (pass-through), `mg.cu` (allocation, two call sites).
+
 ## 6. Next steps (proposed order)
 
 1. Cool-down-protocol bench + power/clock/temp logging; compare vs our llama.cpp single- and
    two-card baselines on the same harness; `--ctx` sweep incl. 1M fit check (README: 15.7 GB a
    card on P100 -> our 16.37 GB usable, expect tight).
-2. Prefill knobs: `--chunk`, `MG_PF3`/`MG_FA` variants (`--modes` matrix), GPU_MAX_HW_QUEUES,
-   host `iommu=pt` already set (no `pcie_aspm=off`/`intel_iommu=on` — mi-scream saw RAM<->card
-   copy 1.25->3.4 GB/s from that, candidate for the pinned-ring exchange).
+2. ~~Prefill knobs~~ — DONE same evening: tuned `MG_FA=1 MG_CHUNK=2048 MG_WATTN=0 MG_XDMA=0`
+   (+31 %) and the port's own `MG_X16=1` f16 wire (+44 % total) — see 5c and BENCHMARKS.md.
+   (`iommu=pt` verified on the kernel cmdline; ASPM-off still open, needs reboot.)
 3. ~~DFlash-2 drafter converter~~ — DONE same day: 118-135 tok/s with drafter (BENCHMARKS.md).
 4. ~~Bandwidth-balanced split~~ — RULED OUT by measurement: cards symmetric (843/892 GB/s read
    stream), plain decode is Q4_K dequant-compute-bound (BANDWIDTH-CHECKS.md).

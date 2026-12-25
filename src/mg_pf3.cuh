@@ -45,7 +45,11 @@ template <int XO> __device__ __forceinline__ int swp(int row, int cu) { return X
 // UR: how many of the 8 steps are unrolled. CL: the clock at the phases of block 0 (bench)
 static __device__ int g_clk[8 * 64 * 4];
 template <int NB, int NT, int RG, int RL, int TL, int FS, int XO = 0, int SD = 0, int UR = 8, int CL = 0, int PD = 0, int LO = 0>
-__global__ void __launch_bounds__(NT) k_gemm3(const uint8_t* __restrict__ W, const __half* __restrict__ X, int T, float* __restrict__ Y, int ldy) {
+// P16 (MG_X16, gfx906 port): with the exchange's f16 wire, the partial rows for k_join16 ride
+// the wire half-sized. The kernel already holds every row's sum as f16 pairs two folds up, so
+// P16 is one cvt per pair beside the f32 store; null for the matrices that do not exchange.
+__global__ void __launch_bounds__(NT) k_gemm3(const uint8_t* __restrict__ W, const __half* __restrict__ X, int T, float* __restrict__ Y, int ldy,
+                                              __half2* __restrict__ P16) {
     constexpr int BM = RG * RL, BT = (NT / RG) * TL, UPT = 2 * BM / NT, XPT = BT * 8 / NT, KH = NB * QK;
     constexpr int XSTEP = NT / 8 * KH / 8;   // uint4s between a thread's token rows
     static_assert(NT % RG == 0 && (2 * BM) % NT == 0 && (BT * 8) % NT == 0 && RG >= 8 && BM % 32 == 0 && NT % 64 == 0, "mg_pf3: tile shape");
@@ -163,6 +167,12 @@ __global__ void __launch_bounds__(NT) k_gemm3(const uint8_t* __restrict__ W, con
         static_assert(RL == 8, "mg_pf3: 8 rows a lane");
         *(float4*) y = make_float4(s[i][0], s[i][1], s[i][2], s[i][3]);
         *(float4*) (y + 4) = make_float4(s[i][4], s[i][5], s[i][6], s[i][7]);
+        if (P16) {   // the same eight rows, f16, to the exchange's wire buffer ([T][N/2] half2s, ldy == N)
+            __half2* p = (__half2*) P16 + (size_t) t * (N / 2) + ((size_t) r0 + ni * RL) / 2;
+
+            p[0] = __floats2half2_rn(s[i][0], s[i][1]); p[1] = __floats2half2_rn(s[i][2], s[i][3]);
+            p[2] = __floats2half2_rn(s[i][4], s[i][5]); p[3] = __floats2half2_rn(s[i][6], s[i][7]);
+        }
     }
 }
 
@@ -201,15 +211,16 @@ inline int g_pf3 = std::getenv("MG_PF3") ? std::atoi(std::getenv("MG_PF3")) : 4;
 inline bool gemm3(const uint8_t*, int, int, const __half*, int, float*, int, cudaStream_t) { return false; }
 #else
 template <int NB, int FS, int XO, int SD, int PD>
-inline void gemm3_nb(const uint8_t* W, int M, const __half* X, int T, float* Y, int ldy, cudaStream_t st) {
+inline void gemm3_nb(const uint8_t* W, int M, const __half* X, int T, float* Y, int ldy, cudaStream_t st, __half2* P16 = nullptr) {
     // tiles of 128 tokens; a rest of up to 64 in tiles of its size: the same bits in every tile
     static const bool rests = !(std::getenv("MG_REST") && std::atoi(std::getenv("MG_REST")) == 0);
     const int rest = T % 128, big = rests && rest > 0 && rest <= 64 ? T - rest : T, KH = NB * QK, m = M / 128;
-    if (big > 0) k_gemm3<NB, 256, 16, 8, 8, FS, XO, SD, 8, 0, PD><<<dim3(m, (big + 127) / 128), 256, 0, st>>>(W, X, big, Y, ldy);
+    if (big > 0) k_gemm3<NB, 256, 16, 8, 8, FS, XO, SD, 8, 0, PD><<<dim3(m, (big + 127) / 128), 256, 0, st>>>(W, X, big, Y, ldy, P16);
     if (big == T) return;
     X += (size_t) big * KH, Y += (size_t) big * ldy;
-    if (T - big > 32) k_gemm3<NB, 256, 16, 8, 4, FS, XO, SD, 8, 0, PD><<<dim3(m, 1), 256, 0, st>>>(W, X, T - big, Y, ldy);
-    else k_gemm3<NB, 128, 16, 8, 4, FS, XO, SD, 8, 0, PD><<<dim3(m, 1), 128, 0, st>>>(W, X, T - big, Y, ldy);
+    if (P16) P16 += (size_t) big * (N / 2);
+    if (T - big > 32) k_gemm3<NB, 256, 16, 8, 4, FS, XO, SD, 8, 0, PD><<<dim3(m, 1), 256, 0, st>>>(W, X, T - big, Y, ldy, P16);
+    else k_gemm3<NB, 128, 16, 8, 4, FS, XO, SD, 8, 0, PD><<<dim3(m, 1), 128, 0, st>>>(W, X, T - big, Y, ldy, P16);
 }
 // The short decoder writes d sc 2^20 in f16: d sc >= 0.0624 would be infinite (Glimmer: 2 of ffn_down's blocks in layer 2). g_wide remembers the
 // matrices with such a block when they are uploaded; they keep the plain decoder
@@ -241,17 +252,17 @@ inline bool is_wide(const uint8_t* W) {
         if (W >= x.first && W < x.second) return true;
     return false;
 }
-template <int NB> inline bool gemm3_mode(const uint8_t* W, int M, const __half* X, int T, float* Y, int ldy, cudaStream_t st) {
-    if (g_pf3 == 3 || is_wide(W)) gemm3_nb<NB, 1, 1, 0, 1>(W, M, X, T, Y, ldy, st);
-    else gemm3_nb<NB, 1, 1, 1, 1>(W, M, X, T, Y, ldy, st);
+template <int NB> inline bool gemm3_mode(const uint8_t* W, int M, const __half* X, int T, float* Y, int ldy, cudaStream_t st, __half2* P16) {
+    if (g_pf3 == 3 || is_wide(W)) gemm3_nb<NB, 1, 1, 0, 1>(W, M, X, T, Y, ldy, st, P16);
+    else gemm3_nb<NB, 1, 1, 1, 1>(W, M, X, T, Y, ldy, st, P16);
     return true;
 }
 // true: launched. Only the layers' three row lengths and whole tiles of rows
-inline bool gemm3(const uint8_t* W, int M, int nb, const __half* X, int T, float* Y, int ldy, cudaStream_t st) {
+inline bool gemm3(const uint8_t* W, int M, int nb, const __half* X, int T, float* Y, int ldy, cudaStream_t st, __half2* P16 = nullptr) {
     if (g_pf3 <= 0 || M % 128) return false;
-    if (nb == NBN) return gemm3_mode<NBN>(W, M, X, T, Y, ldy, st);
-    if (nb == NBO) return gemm3_mode<NBO>(W, M, X, T, Y, ldy, st);
-    if (nb == NBD) return gemm3_mode<NBD>(W, M, X, T, Y, ldy, st);
+    if (nb == NBN) return gemm3_mode<NBN>(W, M, X, T, Y, ldy, st, P16);
+    if (nb == NBO) return gemm3_mode<NBO>(W, M, X, T, Y, ldy, st, P16);
+    if (nb == NBD) return gemm3_mode<NBD>(W, M, X, T, Y, ldy, st, P16);
     return false;
 }
 #endif
