@@ -5,7 +5,8 @@ run cards), **Radeon VII**
 (16 GB HBM2, ~1000 GB/s, PCI 1002:66af) + **Instinct MI50** (16 GB HBM2, ~484 GB/s, PCI
 1002:66a1), both gfx906. A third MI50 32 GB runs production serving and is never addressed.
 Model: `Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf` (28B dense, 731 tensors = 418 Q4_K + 313 F32),
-loaded **unpatched**. Engine: this repo, `mg-gfx906` sha256 `6b3b8daa…3026f`,
+loaded **unpatched**. Engine: this repo; `mg-gfx906` sha256 `04de6d78…b107e` (the tree with
+`MG_X16`; the original gate build was `6b3b8daa…3026f`),
 `MG_XCHG=host` (auto-selected: P2P probe finds none on this box), ctx 4096, chunk 1024,
 `MG_PARK_MIB=0 MG_SNAPS=0 MG_EMB_RAM=1`, greedy, **no drafter**.
 

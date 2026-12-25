@@ -60,7 +60,9 @@ Audit of all 9.3k lines (`src/*.{cu,cuh}`):
   a community patched TheRock ROCm 10.0 tree (the gfx906 lane of this box).
 * One source edit: `mg_pf.cuh` `gemm_half()` body under `#ifndef FNX_GFX906` + throw.
 * First compile: 2 errors (both the HGEMM block). After that: **clean build**.
-  `build-gfx906/mg-gfx906` sha256 `6b3b8daa...3026f`.
+  `build-gfx906/mg-gfx906` sha256 `6b3b8daa...3026f` (superseded by the `MG_X16` build
+  `04de6d78...b107e`, which passes the same gate identically — the X16 code is dead unless
+  `MG_X16=1`).
 
 ## 4. Bring-up + gates (cards: HIP 1 = MI50-16 `0d:00.0`, HIP 2 = VII `08:00.0`, detected by the
 a KFD-topology card-mapping helper; `HIP_VISIBLE_DEVICES="1,2"`; the third (32 GB) MI50 running production serving

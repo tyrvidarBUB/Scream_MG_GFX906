@@ -59,6 +59,9 @@ Audit of all 9.3k lines of engine-mg, cross-checked against the measured gfx906 
 * **One source edit** vs upstream engine-mg: `mg_pf.cuh` `gemm_half()` (the cuBLAS HGEMM
   experiment, `MG_PF_HALF=2/3`) is compiled out under `FNX_GFX906` — upstream's own README
   measures it slower than the hand kernels, so it is dead weight on this ISA.
+* **One port addition**: `MG_X16`, the f16 exchange wire (`mg_pf3.cuh` P16 output,
+  `mg_kern.cuh` `k_join16`, two call sites in `mg.cu`) — opt-in, default off, rationale and
+  measured quality cost in PORT-REVIEW §5c / BENCHMARKS.md. Everything else runs as upstream wrote it.
 * `build-mg-gfx906.sh` — one-TU build: `hipcc -x hip --offload-arch=gfx906 -O3
   -fno-fast-math -ffp-contract=fast -include gfx906_compat.h -include mg_extra.h`, links only
   `amdhip64` (no BLAS). No `sassfix.py` (NVIDIA register-bank patcher) and no power-ramping
@@ -72,6 +75,13 @@ any ROCm >= 6.x (`--offload-arch=gfx906`).
 ```sh
 ROCM=/opt/rocm ./build-mg-gfx906.sh        # -> build-gfx906/mg-gfx906
 ```
+
+Micro-benchmarks and probes (all build commands in each file's header comment):
+`tools/gemm3bench.cu` sweeps the `k_gemm3` template knobs on the engine's real matrix shapes
+(source of the per-shape findings in BENCHMARKS.md), `tools/gemmbench.cu` times `k_gemm` with
+variants (its cuBLAS rows are `#ifdef FNX_GFX906`'d out — no BLAS link), `tools/joinbench.cu`
+and `tools/lrbench.cu` the exchange and decode kernels; `probes/` has the wire/PCIe probes
+(`ringbw.hip`, `p2p_probe.hip`, `bw*.hip`) behind BANDWIDTH-CHECKS.md.
 
 ## Run
 
@@ -90,7 +100,9 @@ export MG_X16=1                            # optional: f16 exchange wire, +44 % 
 `--drafter` takes the DFlash-2 file (any of your own; ours comes from the Q4_K+BF16 conversion
 recipe in [`BENCHMARKS.md`](BENCHMARKS.md), 1.74 GB = 1.00 GiB a card) — with it the engine
 runs each prompt twice, drafted and undrafted, and asserts the outputs match. `--ctx 1048576`
-fits on 2x16 GB cards (14.1 GiB each, 15.1 with drafter) with no decode penalty.
+fits on 2x16 GB cards (14.1 GiB each, 15.1 with drafter) with no allocation-time decode penalty
+(writing deep in a long prompt does cost — quantified in BENCHMARKS.md); `run-example.sh` is
+this whole recipe as a script.
 
 `prompt.bin` = little-endian int32 token ids (BOS token 200000 first). Tokenize with any GGUF
 tool (e.g. `llama-tokenize -m <same gguf> -f prompt.txt`). Greedy decoding; `tools/detok.py`
